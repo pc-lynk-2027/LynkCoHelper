@@ -1,0 +1,70 @@
+name: extract-keyvault
+
+# 手动触发。从上游 Release 取 4.3.x APK，离线静态读取 libkeyvault.so 的
+# 4 个固定槽位（appCode/appKey/appSecret），经一次性链接送达（阅后即焚）。
+# 这些是 App 全局常量（非个人凭据），链接仅用于传输。
+
+on:
+  workflow_dispatch:
+    inputs:
+      apk_version:
+        description: "APK 版本（默认 4.3.1）"
+        required: false
+        default: "4.3.1"
+        type: string
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 下载 APK 并静态提取 KeyVault 全部槽位
+        run: |
+          python3 - <<'EOF'
+          import json, os, sys, urllib.request
+          sys.path.insert(0, "LynkCoHelper/tools")
+          import appsecret_keyvault as kv
+
+          ver = "${{ inputs.apk_version }}"
+          url = (f"https://github.com/shovelshit/LynkCoHelper/releases/download/"
+                 f"apk-{ver}/lynkco-{ver}.apk")
+          dest = "lynkco.apk"
+          print("[*] 下载", url)
+          urllib.request.urlretrieve(url, dest)
+          print("[*] 下载完成，开始静态提取 ...")
+
+          # 复刻 kv.extract 的槽位遍历，但输出全部 4 条记录
+          import re, struct, zipfile
+          with zipfile.ZipFile(dest) as z:
+              lib = z.read(kv.LIBRARY)
+          count = struct.unpack_from("<I", lib, kv.TABLE_COUNT_OFFSET)[0]
+          records = []
+          for index in range(count):
+              entry = kv.TABLE_OFFSET + index * kv.ENTRY_SIZE
+              code_length = struct.unpack_from("<I", lib, entry + 0x1C)[0]
+              key = bytes(lib[entry + 0x20 + i] ^ lib[entry + 0x29 + i]
+                          for i in range(struct.unpack_from("<I", lib, entry + 0x34)[0]))
+              secret = bytes(lib[entry + 0x38 + i] ^ lib[entry + 0x58 + i]
+                             for i in range(struct.unpack_from("<I", lib, entry + 0x78)[0]))
+              code = bytes(lib[entry + 4 + i] ^ lib[entry + 0xF + i] for i in range(code_length))
+              records.append({"code": code.decode(), "key": key.decode(), "secret": secret.decode()})
+
+          payload = json.dumps({"apk_version": ver, "slots": records},
+                               ensure_ascii=False, indent=2)
+          print("[*] 提取到", len(records), "个槽位，生成一次性链接 ...")
+
+          data = urllib.parse.urlencode({"content": payload, "ttl": "600"}).encode()
+          req = urllib.request.Request("https://api.cloudcpp.com/burn", data=data, method="POST",
+                                       headers={"User-Agent": "keyvault-extract/1.0",
+                                                "Accept": "application/json"})
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              r = json.load(resp)
+          print("[+] 一次性取件链接（仅可打开 1 次，10 分钟后失效）：")
+          print("    " + r["link"])
+          EOF
