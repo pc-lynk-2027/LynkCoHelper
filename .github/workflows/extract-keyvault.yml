@@ -33,7 +33,7 @@ jobs:
 
           ver = "${{ inputs.apk_version }}"
           url = (f"https://github.com/shovelshit/LynkCoHelper/releases/download/"
-                 f"apk-{ver}/lynkco-{ver}.apk")
+                 f"apk-v{ver}/lynkco-v{ver}.apk")
           dest = "lynkco.apk"
           print("[*] 下载", url)
           urllib.request.urlretrieve(url, dest)
